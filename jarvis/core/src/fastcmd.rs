@@ -13,6 +13,31 @@ macro_rules! re {
     };
 }
 
+// Без turn.done допускаем только полную команду выбора, не голый номер.
+re!(EXPLICIT_CHOICE, concat!(
+    r"^(?:(?:хорошо|ладно|тогда),?\s+)?(?:передай|отправь|выбираю):?\s+",
+    r"(?:(?:ему|ей|им|агенту)\s+)?(?:первый|второй|третий|четв[её]ртый|пятый|шестой|седьмой|восьмой|девятый|десятый|[1-9]|10)",
+    r"(?:\s+вариант)?$"
+));
+
+// GPT-Live может склеить две попытки без пробела после точки. Не выбираем
+// за человека, если он передумал или продолжил фразу вопросом.
+pub(crate) fn discussion_text(text: &str, finalized: bool) -> Option<&str> {
+    let mut parts = text.strip_suffix(['.', '!']).unwrap_or(text).split(['.', '!']).map(str::trim);
+    let first = parts.next()?;
+    if !EXPLICIT_CHOICE.is_match(&first.to_lowercase()) {
+        return finalized.then_some(text);
+    }
+    let mut key = None;
+    for part in parts {
+        if !EXPLICIT_CHOICE.is_match(&part.to_lowercase())
+            || *key.get_or_insert_with(|| norm_text(first)) != norm_text(part) {
+            return None;
+        }
+    }
+    Some(first)
+}
+
 re!(FAST_CMD, format!(r"{LEAD}(включи|выключи|погаси|отключи|зажги|запусти сценарий|запусти|останови)\s+(.+?)(?:\s+пожалуйста)?$"));
 re!(COLOR, format!(
     r"{LEAD}(?:сделай|поставь|включи|переключи|измени|смени)\s+(?:цвет\s+)?(.+?)\s+(?:на\s+)?(красн|оранжев|желт|зелен|голуб|син|фиолетов|розов|бел|тепл|холодн|нейтральн){L}*(?:\s+(?:цвет|свет){L}*)?$"

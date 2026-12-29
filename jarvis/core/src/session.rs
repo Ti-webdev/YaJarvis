@@ -566,6 +566,16 @@ impl Dialog {
         self.st.lock().unwrap().user_finalized
     }
 
+    // Финал мог заменить текст между чтением utterance() и отправкой ответа.
+    pub(crate) fn discussion_reply<'a>(&self, id: i64, text: &'a str, settled: bool) -> Option<&'a str> {
+        let st = self.st.lock().unwrap();
+        if id == 0 || st.turn != id || st.turn_user.trim() != text || text.is_empty() { return None; }
+        let finalized = st.user_finalized;
+        drop(st);
+        if !finalized && !settled { return None; }
+        crate::fastcmd::discussion_text(text, finalized)
+    }
+
     pub fn provider_turn_complete(&self) {
         // Keep the text visible to the command handler until the next input arrives.
         let mut st = self.st.lock().unwrap();
@@ -1271,6 +1281,62 @@ mod tests {
         d.on_user("следующая просьба");
         assert_ne!(d.utterance().0, id);
         assert!(!d.user_finalized());
+    }
+
+    #[test]
+    fn discussion_does_not_dispatch_a_partial_choice() {
+        let d = Dialog::new(Arc::new(Journal::default()), "chatgpt", "gpt-live");
+        d.on_user("второй");
+        let (id, partial, _) = d.utterance();
+        assert_eq!(d.discussion_reply(id, &partial, true), None);
+        d.on_streamed_user_final("Второй чем лучше?");
+        assert_eq!(d.discussion_reply(id, &partial, true), None);
+        assert_eq!(d.discussion_reply(id, "Второй чем лучше?", false), Some("Второй чем лучше?"));
+    }
+
+    #[test]
+    fn discussion_accepts_only_settled_explicit_choices_without_a_final() {
+        let d = Dialog::new(Arc::new(Journal::default()), "chatgpt", "gpt-live");
+        d.on_streamed_user_final("Повтори второй вариант.");
+        d.on_bot("Второй вариант — со временем каждого шага.");
+        d.provider_turn_complete();
+        for chunk in ["Пере", "дай", " второй"] { d.on_user(chunk); }
+        let (id, words, _) = d.utterance();
+        assert_eq!(d.discussion_reply(id, &words, false), None);
+        assert_eq!(d.discussion_reply(id, &words, true), Some("Передай второй"));
+        d.on_user(" .");
+        let (_, text, _) = d.utterance();
+        assert_eq!(d.discussion_reply(id, &text, false), None);
+        assert_eq!(d.discussion_reply(id, &text, true), Some("Передай второй"));
+        d.on_streamed_user_final("Передай второй?");
+        assert_eq!(d.discussion_reply(id, &text, true), None);
+        for phrase in ["Второй .", "Передай второй?", "Не отправь второй.", "Передай второй…", "Передай второй...", "Передай текст.", "Повтори второй вариант."] {
+            assert_eq!(crate::fastcmd::discussion_text(phrase, false), None, "{phrase}");
+        }
+        assert_eq!(crate::fastcmd::discussion_text("Хорошо, передай ему третий вариант!", false), Some("Хорошо, передай ему третий вариант"));
+    }
+
+    #[test]
+    fn discussion_repeated_choice_is_one_command_not_free_text() {
+        for phrase in ["Передай второй. Передай второй", "Передай второй .Передай второй", "Передай второй! передай второй."] {
+            let d = Dialog::new(Arc::new(Journal::default()), "chatgpt", "gpt-live");
+            d.on_user(phrase);
+            let (id, raw, _) = d.utterance();
+            assert_eq!(d.discussion_reply(id, &raw, false), None);
+            assert_eq!(d.discussion_reply(id, &raw, true), Some("Передай второй"));
+            d.on_streamed_user_final(phrase);
+            assert_eq!(d.discussion_reply(id, &raw, false), Some("Передай второй"));
+            d.provider_turn_complete();
+            d.on_user("Передай второй");
+            assert_eq!(d.discussion_reply(id, "Передай второй", true), None);
+        }
+        for finalized in [false, true] {
+            for phrase in ["Передай второй. Передай первый", "Передай второй .Нет!", "Передай второй. Передай второй?"] {
+                assert_eq!(crate::fastcmd::discussion_text(phrase, finalized), None);
+            }
+        }
+        let message = "Передай: Проверяю. Буду через пять минут.";
+        assert_eq!(crate::fastcmd::discussion_text(message, true), Some(message));
     }
 
     #[test]

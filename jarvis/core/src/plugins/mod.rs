@@ -742,6 +742,12 @@ impl Manifest {
         {
             return Err("Для stt_stream нужен Rust-плагин с API 2 и поддержкой stt".into());
         }
+        if self.provides("dialog_discussion") && !(self.kind == "rust" && self.api == 2
+            && self.provides("commands") && self.provides("dialog_answer")
+            && ["say", "dialog", "dialog.listen", "dialog.context"].into_iter().all(|right| self.permissions.iter().any(|p| p == right)))
+        {
+            return Err("Для dialog_discussion нужны Rust API 2, commands, dialog_answer и права say, dialog, dialog.listen, dialog.context".into());
+        }
         if self.provides("realtime")
             && (self.kind != "rust" || self.api != 2 || crate::plugin_voice::RESERVED.contains(&self.id.as_str()))
         {
@@ -2392,6 +2398,10 @@ impl Host {
         }
     }
 
+    pub(crate) fn discusses_announcements(&self, id: &str) -> bool {
+        self.inner.lock().unwrap().plugins.get(id).is_some_and(|p| p.manifest.provides("dialog_discussion"))
+    }
+
     pub(crate) fn dialog_recipient(&self, source: &str) -> Option<Runtime> {
         let id = source.strip_prefix("plugin:")?;
         if !self.dialog_listen_allowed(id) { return None; }
@@ -2860,6 +2870,25 @@ mod tests {
         }
     }
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn discussion_requires_access_to_follow_up_transcripts_but_a_single_answer_does_not() {
+        let mut m = Manifest {
+            id: "calendar".into(), name: "Календарь".into(), category: "productivity".into(),
+            kind: "rust".into(), api: 2, arch: arch().into(), main: "calendar".into(),
+            provides: vec!["commands".into(), "events".into(), "dialog_answer".into()],
+            permissions: vec!["say".into(), "dialog".into(), "dialog.listen".into()],
+            ..Default::default()
+        };
+        assert_eq!(m.validate(), Ok(()));
+        m.provides.push("dialog_discussion".into());
+        assert!(m.validate().unwrap_err().contains("dialog.context"));
+        m.permissions.push("dialog.context".into());
+        assert_eq!(m.validate(), Ok(()));
+        m.provides.retain(|c| c != "dialog_answer");
+        assert!(m.validate().unwrap_err().contains("dialog_answer"));
+    }
 
     #[test]
     fn tls_roots_accept_only_the_known_root() {
